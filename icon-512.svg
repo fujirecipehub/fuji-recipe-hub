@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <rect width="192" height="192" rx="32" fill="#0b0b0d"/>
+  <text x="96" y="72" text-anchor="middle" font-family="sans-serif" font-weight="800" font-size="28" letter-spacing="3" fill="#f5f5f7">FUJI</text>
+  <rect x="36" y="84" width="120" height="2" fill="#e05e2b"/>
+  <text x="96" y="115" text-anchor="middle" font-family="sans-serif" font-weight="400" font-size="16" letter-spacing="2" fill="#c5a880">RECIPE</text>
+  <text x="96" y="140" text-anchor="middle" font-family="sans-serif" font-weight="400" font-size="16" letter-spacing="2" fill="#c5a880">HUB</text>
+</svg>
