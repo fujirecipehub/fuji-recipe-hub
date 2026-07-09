@@ -1,4 +1,4 @@
-const CACHE_NAME = 'fuji-recipe-hub-v2';
+const CACHE_NAME = 'fuji-recipe-hub-v3';
 const ASSETS = [
   './index.html',
   './manifest.json',
