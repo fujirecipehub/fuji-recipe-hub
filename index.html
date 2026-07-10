@@ -9570,23 +9570,62 @@ function parseExifBlock(view, tiffStart, maxLen) {
             fujiTags[ftag] = fval;
         }
 
-        // Film Simulation (tag 0x1401)
+        console.log('[EXIF] Fujifilm MakerNote tags found:', Object.keys(fujiTags).length);
+        const debugTags = [0x1401, 0x1400, 0x1047, 0x1048, 0x1402, 0x1403,
+                           0x1041, 0x1040, 0x1001, 0x1002, 0x1003, 0x100E, 0x100F, 0x100A, 0x100B];
+        debugTags.forEach(t => {
+            if (fujiTags[t] !== undefined)
+                console.log('[EXIF] Tag 0x' + t.toString(16) + ' = ' + fujiTags[t] + ' (0x' + fujiTags[t].toString(16) + ')');
+        });
+
+        // Film Simulation (tag 0x1401 = FilmMode)
         const filmSimMap = {
-            0x0000: 'Provia/STD', 0x0100: 'Provia/STD', 0x0200: 'Velvia/Vivid',
-            0x0300: 'Astia/Soft', 0x0400: 'PRO Neg. Hi', 0x0500: 'PRO Neg. Std',
-            0x0600: 'Monochrome', 0x0700: 'Monochrome+R', 0x0800: 'Monochrome+Ye',
-            0x0900: 'Monochrome+G', 0x0A00: 'Classic Chrome', 0x0B00: 'Eterna',
-            0x0C00: 'Classic Negative', 0x0D00: 'Eterna Bleach Bypass',
-            0x0E00: 'Nostalgic Negative', 0x0F00: 'Reala Ace',
-            0x1000: 'Acros', 0x1100: 'Acros+R', 0x1200: 'Acros+Ye', 0x1300: 'Acros+G'
+            0x0000: 'Provia/STD',
+            0x0100: 'Provia/STD',
+            0x0110: 'Astia/Soft',
+            0x0120: 'Astia/Soft',
+            0x0200: 'Velvia/Vivid',
+            0x0300: 'Velvia/Vivid',
+            0x0400: 'Velvia/Vivid',
+            0x0500: 'PRO Neg. Std',
+            0x0501: 'PRO Neg. Hi',
+            0x0600: 'Classic Chrome',
+            0x0700: 'Eterna',
+            0x0800: 'Classic Negative',
+            0x0900: 'Eterna Bleach Bypass',
+            0x0A00: 'Nostalgic Negative',
+            0x0B00: 'Reala Ace',
+        };
+        // Also handle raw small values (some cameras store 0-11 instead of 0x0000-0x0B00)
+        const filmSimSmallMap = {
+            0: 'Provia/STD', 1: 'Provia/STD', 2: 'Velvia/Vivid', 3: 'Astia/Soft',
+            4: 'PRO Neg. Hi', 5: 'PRO Neg. Std', 6: 'Classic Chrome', 7: 'Eterna',
+            8: 'Classic Negative', 9: 'Eterna Bleach Bypass', 10: 'Nostalgic Negative', 11: 'Reala Ace'
         };
         if (fujiTags[0x1401] !== undefined) {
-            result.filmSimulation = filmSimMap[fujiTags[0x1401]] || '';
+            const fv = fujiTags[0x1401];
+            result.filmSimulation = filmSimMap[fv] || filmSimSmallMap[fv] || '';
+            console.log('[EXIF] Film Simulation: raw=' + fv + ' mapped=' + result.filmSimulation);
+        }
+
+        // Monochrome detection via Saturation tag (0x1003)
+        // Value 0x300 = B&W, 0x301 = B&W+R, 0x302 = B&W+Ye, 0x303 = B&W+G
+        // Value 0x500 = Acros, 0x501 = Acros+R, 0x502 = Acros+Ye, 0x503 = Acros+G
+        if (fujiTags[0x1003] !== undefined) {
+            const sat = fujiTags[0x1003];
+            const monoMap = {
+                0x300: 'Monochrome', 0x301: 'Monochrome+R', 0x302: 'Monochrome+Ye', 0x303: 'Monochrome+G',
+                0x500: 'Acros', 0x501: 'Acros+R', 0x502: 'Acros+Ye', 0x503: 'Acros+G'
+            };
+            if (monoMap[sat]) {
+                result.filmSimulation = monoMap[sat];
+                console.log('[EXIF] Monochrome override from saturation: ' + result.filmSimulation);
+            }
         }
 
         // White Balance (tag 0x1002)
         const wbMap = {
-            0x0: 'Auto', 0x1: 'Auto (white priority)', 0x2: 'Auto (ambiance priority)',
+            0: 'Auto', 1: 'Auto (white priority)', 2: 'Auto (ambiance priority)',
             0x100: 'Daylight', 0x200: 'Cloudy', 0x300: 'Fluorescent (Daylight)',
             0x301: 'Fluorescent (Warm White)', 0x302: 'Fluorescent (Cool White)',
             0x400: 'Incandescent', 0x500: 'Flash', 0x600: 'Underwater',
@@ -9619,58 +9658,91 @@ function parseExifBlock(view, tiffStart, maxLen) {
             result.shadowTone = formatToneValue(v);
         }
 
-        // Color / Saturation (0x1003)
-        if (fujiTags[0x1003] !== undefined) {
-            const v = toSigned16(fujiTags[0x1003]);
-            const colorMap = { 0: '0', 0x80: '0', 0x100: '+1', 0x180: '+1', 0x200: '+2',
-                0xFE00: '-2', 0xFF00: '-1', 0xFF80: '-1',
-                0x300: '+3', 0x400: '+4', 0xFD00: '-3', 0xFC00: '-4' };
-            result.color = colorMap[fujiTags[0x1003]] || (v > 0 ? '+' + v : '' + v);
+        // Color / Saturation (0x1003) — only for non-monochrome
+        if (fujiTags[0x1003] !== undefined && fujiTags[0x1003] < 0x300) {
+            const sat = fujiTags[0x1003];
+            const colorMap = { 0: '0', 0x80: '+1', 0x100: '+2', 0x180: '+3', 0x200: '+4',
+                0xFF80: '-1', 0xFF00: '-2', 0xFE80: '-3', 0xFE00: '-4' };
+            if (colorMap[sat] !== undefined) {
+                result.color = colorMap[sat];
+            } else {
+                const v = toSigned16(sat);
+                result.color = v > 0 ? '+' + Math.round(v / 0x80) : '' + Math.round(v / 0x80);
+            }
         }
 
         // Sharpness (0x1001)
         if (fujiTags[0x1001] !== undefined) {
-            const sharpMap = { 1: '-4', 2: '-3', 3: '-2', 4: '-1', 5: '0', 6: '+1', 7: '+2', 8: '+3', 9: '+4' };
-            result.sharpness = sharpMap[fujiTags[0x1001]] || '' + fujiTags[0x1001];
+            const sv = fujiTags[0x1001];
+            const sharpMap = { 1: '-4', 2: '-3', 3: '-2', 4: '-1', 5: '0', 6: '+1', 7: '+2', 8: '+3', 9: '+4',
+                               0: '-5', 10: '+5' };
+            result.sharpness = sharpMap[sv] !== undefined ? sharpMap[sv] : '' + sv;
         }
 
-        // Noise Reduction (0x100B or 0x100E)
+        // Noise Reduction (0x100E)
         if (fujiTags[0x100E] !== undefined) {
+            const nv = fujiTags[0x100E];
             const nrMap = { 0x40: '-4', 0x44: '-3', 0x48: '-2', 0x4C: '-1', 0x50: '0',
                             0x54: '+1', 0x58: '+2', 0x5C: '+3', 0x60: '+4' };
-            result.noiseReduction = nrMap[fujiTags[0x100E]] || '';
+            result.noiseReduction = nrMap[nv] || '';
         }
 
         // Dynamic Range (0x1400)
         if (fujiTags[0x1400] !== undefined) {
+            const dv = fujiTags[0x1400];
             const drMap = { 0: 'DR-Auto', 1: 'DR100', 2: 'DR200', 3: 'DR400' };
-            result.dynamicRange = drMap[fujiTags[0x1400]] || '';
+            result.dynamicRange = drMap[dv] || 'DR' + dv;
+            console.log('[EXIF] Dynamic Range: raw=' + dv + ' mapped=' + result.dynamicRange);
         }
 
-        // Grain Effect (0x1047 mode, 0x1048 size)
+        // Grain Effect — tag 0x1047 (mode) + 0x1048 (size)
+        // Also try 0x104C (GrainEffectRoughness on newer cameras: 0=Off, 32=Weak, 64=Strong)
         if (fujiTags[0x1047] !== undefined) {
-            const modeMap = { 0: 'Off', 1: 'Weak', 2: 'Strong' };
-            const sizeMap = { 0: 'Small', 1: 'Large' };
-            const mode = modeMap[fujiTags[0x1047]] || '';
+            const gm = fujiTags[0x1047];
+            const modeMap = { 0: 'Off', 1: 'Weak', 2: 'Strong', 32: 'Weak', 64: 'Strong' };
+            const mode = modeMap[gm] || '';
             if (mode === 'Off') {
                 result.grainEffect = 'Off';
-            } else if (fujiTags[0x1048] !== undefined) {
+            } else if (mode && fujiTags[0x1048] !== undefined) {
+                const sizeMap = { 0: 'Small', 1: 'Large', 2: 'Small', 3: 'Large' };
                 result.grainEffect = mode + ', ' + (sizeMap[fujiTags[0x1048]] || 'Small');
-            } else {
+            } else if (mode) {
                 result.grainEffect = mode;
+            }
+            console.log('[EXIF] Grain: mode=' + gm + ' size=' + fujiTags[0x1048] + ' result=' + result.grainEffect);
+        } else if (fujiTags[0x104C] !== undefined) {
+            const gr = fujiTags[0x104C];
+            const grMap = { 0: 'Off', 32: 'Weak', 64: 'Strong' };
+            result.grainEffect = grMap[gr] || '';
+        }
+
+        // Color Chrome Effect — tag 0x1048 on newer cameras stores CCE when grain is at 0x104C
+        // Also check 0x104E for ColorChromeEffect
+        const cceTags = [0x104E, 0x1048];
+        for (const cceTag of cceTags) {
+            if (fujiTags[cceTag] !== undefined && !result.colorChromeEffect) {
+                const cv = fujiTags[cceTag];
+                // Only use 0x1048 for CCE if grain is stored elsewhere (0x104C exists)
+                if (cceTag === 0x1048 && fujiTags[0x104C] === undefined) continue;
+                const cceMap = { 0: 'Off', 32: 'Weak', 64: 'Strong', 0x20: 'Weak', 0x40: 'Strong' };
+                if (cceMap[cv] !== undefined) {
+                    result.colorChromeEffect = cceMap[cv];
+                    console.log('[EXIF] Color Chrome Effect from tag 0x' + cceTag.toString(16) + ': ' + cv + ' -> ' + result.colorChromeEffect);
+                }
             }
         }
 
-        // Color Chrome Effect (0x1048 in some models, 0x1402)
-        if (fujiTags[0x1402] !== undefined) {
-            const cceMap = { 0: 'Off', 0x20: 'Weak', 0x40: 'Strong' };
-            result.colorChromeEffect = cceMap[fujiTags[0x1402]] || '';
-        }
-
-        // Color Chrome FX Blue (0x1403)
-        if (fujiTags[0x1403] !== undefined) {
-            const ccbMap = { 0: 'Off', 0x20: 'Weak', 0x40: 'Strong' };
-            result.colorChromeFxBlue = ccbMap[fujiTags[0x1403]] || '';
+        // Color Chrome FX Blue — tag 0x104F
+        const ccbTags = [0x104F, 0x1403];
+        for (const ccbTag of ccbTags) {
+            if (fujiTags[ccbTag] !== undefined && !result.colorChromeFxBlue) {
+                const cv = fujiTags[ccbTag];
+                const ccbMap = { 0: 'Off', 32: 'Weak', 64: 'Strong', 0x20: 'Weak', 0x40: 'Strong' };
+                if (ccbMap[cv] !== undefined) {
+                    result.colorChromeFxBlue = ccbMap[cv];
+                    console.log('[EXIF] Color Chrome FX Blue from tag 0x' + ccbTag.toString(16) + ': ' + cv + ' -> ' + result.colorChromeFxBlue);
+                }
+            }
         }
 
         // Clarity (0x100F)
