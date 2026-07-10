@@ -268,7 +268,11 @@ body.font-large { --font-size-base: 18px; }
     border: 1px solid var(--border-color);
     padding: 0.25rem;
     border-radius: 10px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
 }
+.tabs::-webkit-scrollbar { display: none; }
 
 .tab-btn {
     background: transparent;
@@ -281,6 +285,8 @@ body.font-large { --font-size-base: 18px; }
     border-radius: 8px;
     cursor: pointer;
     transition: var(--transition-smooth);
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .tab-btn.active {
