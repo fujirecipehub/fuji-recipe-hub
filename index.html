@@ -9556,39 +9556,49 @@ function parseExifBlock(view, tiffStart, maxLen) {
         const tagCount = fg16(ifdOff);
 
         const fujiTags = {};
+        const fujiTypes = {};
         for (let i = 0; i < tagCount; i++) {
             const te = ifdOff + 2 + i * 12;
             const ftag = fg16(te);
             const ftype = fg16(te + 2);
             const fcount = fg32(te + 4);
             let fval;
-            if (ftype === 3) fval = fg16(te + 8);
+            if (ftype === 1) fval = view.getUint8(mnOff(te + 8));
+            else if (ftype === 3) fval = fg16(te + 8);
             else if (ftype === 4) fval = fg32(te + 8);
-            else if (ftype === 1) fval = view.getUint8(mnOff(te + 8));
-            else if (ftype === 8) fval = fgs16(te + 8);
+            else if (ftype === 6) fval = view.getInt8(mnOff(te + 8));
+            else if (ftype === 8) fval = view.getInt16(mnOff(te + 8), true);
+            else if (ftype === 9) fval = view.getInt32(mnOff(te + 8), true);
             else fval = fg32(te + 8);
             fujiTags[ftag] = fval;
+            fujiTypes[ftag] = ftype;
         }
 
-        console.log('[EXIF] Fujifilm MakerNote tags found:', Object.keys(fujiTags).length);
-        const debugTags = [0x1401, 0x1400, 0x1047, 0x1048, 0x1402, 0x1403,
-                           0x1041, 0x1040, 0x1001, 0x1002, 0x1003, 0x100E, 0x100F, 0x100A, 0x100B];
+        console.log('[EXIF] MakerNote tags: ' + Object.keys(fujiTags).length);
+        const debugTags = [0x1401, 0x1400, 0x1047, 0x1048, 0x1049, 0x104B, 0x104C, 0x104D, 0x104E, 0x104F,
+                           0x1041, 0x1040, 0x1001, 0x1002, 0x1003, 0x100E, 0x100F, 0x100A, 0x100B,
+                           0x1402, 0x1403, 0x1404, 0x1405, 0x1431, 0x1443, 0x1444, 0x1445];
         debugTags.forEach(t => {
             if (fujiTags[t] !== undefined)
-                console.log('[EXIF] Tag 0x' + t.toString(16) + ' = ' + fujiTags[t] + ' (0x' + fujiTags[t].toString(16) + ')');
+                console.log('[EXIF] 0x' + t.toString(16) + ' type=' + fujiTypes[t] + ' val=' + fujiTags[t] + ' (0x' + (fujiTags[t] >>> 0).toString(16) + ')');
         });
+
+        function getSigned(tag) {
+            const v = fujiTags[tag];
+            if (v === undefined) return undefined;
+            const t = fujiTypes[tag];
+            if (t === 8 || t === 9 || t === 6) return v;
+            if (t === 3 && v > 32767) return v - 65536;
+            if (t === 4 && v > 2147483647) return v - 4294967296;
+            return v;
+        }
 
         // Film Simulation (tag 0x1401 = FilmMode)
         const filmSimMap = {
-            0x0000: 'Provia/STD',
-            0x0100: 'Provia/STD',
-            0x0110: 'Astia/Soft',
-            0x0120: 'Astia/Soft',
-            0x0200: 'Velvia/Vivid',
-            0x0300: 'Velvia/Vivid',
-            0x0400: 'Velvia/Vivid',
-            0x0500: 'PRO Neg. Std',
-            0x0501: 'PRO Neg. Hi',
+            0x0000: 'Provia/STD', 0x0100: 'Provia/STD',
+            0x0110: 'Astia/Soft', 0x0120: 'Astia/Soft',
+            0x0200: 'Velvia/Vivid', 0x0300: 'Velvia/Vivid', 0x0400: 'Velvia/Vivid',
+            0x0500: 'PRO Neg. Std', 0x0501: 'PRO Neg. Hi',
             0x0600: 'Classic Chrome',
             0x0700: 'Eterna',
             0x0800: 'Classic Negative',
@@ -9596,21 +9606,13 @@ function parseExifBlock(view, tiffStart, maxLen) {
             0x0A00: 'Nostalgic Negative',
             0x0B00: 'Reala Ace',
         };
-        // Also handle raw small values (some cameras store 0-11 instead of 0x0000-0x0B00)
-        const filmSimSmallMap = {
-            0: 'Provia/STD', 1: 'Provia/STD', 2: 'Velvia/Vivid', 3: 'Astia/Soft',
-            4: 'PRO Neg. Hi', 5: 'PRO Neg. Std', 6: 'Classic Chrome', 7: 'Eterna',
-            8: 'Classic Negative', 9: 'Eterna Bleach Bypass', 10: 'Nostalgic Negative', 11: 'Reala Ace'
-        };
         if (fujiTags[0x1401] !== undefined) {
             const fv = fujiTags[0x1401];
-            result.filmSimulation = filmSimMap[fv] || filmSimSmallMap[fv] || '';
-            console.log('[EXIF] Film Simulation: raw=' + fv + ' mapped=' + result.filmSimulation);
+            result.filmSimulation = filmSimMap[fv] || '';
+            console.log('[EXIF] FilmSim: raw=' + fv + ' -> ' + result.filmSimulation);
         }
 
-        // Monochrome detection via Saturation tag (0x1003)
-        // Value 0x300 = B&W, 0x301 = B&W+R, 0x302 = B&W+Ye, 0x303 = B&W+G
-        // Value 0x500 = Acros, 0x501 = Acros+R, 0x502 = Acros+Ye, 0x503 = Acros+G
+        // Monochrome/Acros via Saturation tag (0x1003)
         if (fujiTags[0x1003] !== undefined) {
             const sat = fujiTags[0x1003];
             const monoMap = {
@@ -9619,7 +9621,6 @@ function parseExifBlock(view, tiffStart, maxLen) {
             };
             if (monoMap[sat]) {
                 result.filmSimulation = monoMap[sat];
-                console.log('[EXIF] Monochrome override from saturation: ' + result.filmSimulation);
             }
         }
 
@@ -9638,8 +9639,8 @@ function parseExifBlock(view, tiffStart, maxLen) {
 
         // WB Shift Red/Blue (tags 0x100A, 0x100B)
         if (fujiTags[0x100A] !== undefined || fujiTags[0x100B] !== undefined) {
-            const red = fujiTags[0x100A] !== undefined ? fgs16ForTag(fujiTags[0x100A]) : 0;
-            const blue = fujiTags[0x100B] !== undefined ? fgs16ForTag(fujiTags[0x100B]) : 0;
+            const red = getSigned(0x100A) || 0;
+            const blue = getSigned(0x100B) || 0;
             if (red !== 0 || blue !== 0) {
                 const parts = [];
                 if (red !== 0) parts.push((red > 0 ? '+' : '') + red + ' Red');
@@ -9648,55 +9649,77 @@ function parseExifBlock(view, tiffStart, maxLen) {
             }
         }
 
-        // Highlight Tone (0x1041) / Shadow Tone (0x1040) — signed
-        if (fujiTags[0x1041] !== undefined) {
-            const v = toSigned16(fujiTags[0x1041]);
-            result.highlightTone = formatToneValue(v);
+        // Highlight Tone (0x1041) / Shadow Tone (0x1040)
+        function decodeTone(tag) {
+            const v = getSigned(tag);
+            if (v === undefined) return undefined;
+            if (v >= -4 && v <= 4) return formatToneValue(v);
+            if (v % 16 === 0 && v >= -64 && v <= 64) return formatToneValue(v / 16);
+            if (v % 32 === 0 && v >= -128 && v <= 128) return formatToneValue(v / 32);
+            return formatToneValue(v);
         }
-        if (fujiTags[0x1040] !== undefined) {
-            const v = toSigned16(fujiTags[0x1040]);
-            result.shadowTone = formatToneValue(v);
-        }
+        result.highlightTone = decodeTone(0x1041);
+        result.shadowTone = decodeTone(0x1040);
 
         // Color / Saturation (0x1003) — only for non-monochrome
         if (fujiTags[0x1003] !== undefined && fujiTags[0x1003] < 0x300) {
-            const sat = fujiTags[0x1003];
-            const colorMap = { 0: '0', 0x80: '+1', 0x100: '+2', 0x180: '+3', 0x200: '+4',
-                0xFF80: '-1', 0xFF00: '-2', 0xFE80: '-3', 0xFE00: '-4' };
-            if (colorMap[sat] !== undefined) {
-                result.color = colorMap[sat];
-            } else {
-                const v = toSigned16(sat);
-                result.color = v > 0 ? '+' + Math.round(v / 0x80) : '' + Math.round(v / 0x80);
+            const rawSat = getSigned(0x1003);
+            if (rawSat !== undefined) {
+                if (rawSat >= -4 && rawSat <= 4) {
+                    result.color = formatToneValue(rawSat);
+                } else if (rawSat % 0x80 === 0) {
+                    result.color = formatToneValue(rawSat / 0x80);
+                } else if (rawSat % 32 === 0 && rawSat >= -128 && rawSat <= 128) {
+                    result.color = formatToneValue(rawSat / 32);
+                } else if (rawSat % 16 === 0 && rawSat >= -64 && rawSat <= 64) {
+                    result.color = formatToneValue(rawSat / 16);
+                }
+                console.log('[EXIF] Color: raw=' + rawSat + ' -> ' + result.color);
             }
         }
 
         // Sharpness (0x1001)
         if (fujiTags[0x1001] !== undefined) {
-            const sv = fujiTags[0x1001];
-            const sharpMap = { 1: '-4', 2: '-3', 3: '-2', 4: '-1', 5: '0', 6: '+1', 7: '+2', 8: '+3', 9: '+4',
-                               0: '-5', 10: '+5' };
-            result.sharpness = sharpMap[sv] !== undefined ? sharpMap[sv] : '' + sv;
+            const sv = getSigned(0x1001);
+            if (sv >= -4 && sv <= 4) {
+                result.sharpness = formatToneValue(sv);
+            } else if (sv >= 1 && sv <= 9) {
+                result.sharpness = formatToneValue(sv - 5);
+            } else if (sv % 16 === 0 && sv >= -64 && sv <= 64) {
+                result.sharpness = formatToneValue(sv / 16);
+            } else if (sv % 32 === 0 && sv >= -128 && sv <= 128) {
+                result.sharpness = formatToneValue(sv / 32);
+            }
+            console.log('[EXIF] Sharpness: raw=' + sv + ' -> ' + result.sharpness);
         }
 
         // Noise Reduction (0x100E)
         if (fujiTags[0x100E] !== undefined) {
-            const nv = fujiTags[0x100E];
+            const nv = getSigned(0x100E);
             const nrMap = { 0x40: '-4', 0x44: '-3', 0x48: '-2', 0x4C: '-1', 0x50: '0',
                             0x54: '+1', 0x58: '+2', 0x5C: '+3', 0x60: '+4' };
-            result.noiseReduction = nrMap[nv] || '';
+            if (nrMap[fujiTags[0x100E]] !== undefined) {
+                result.noiseReduction = nrMap[fujiTags[0x100E]];
+            } else if (nv >= -4 && nv <= 4) {
+                result.noiseReduction = formatToneValue(nv);
+            } else if (nv % 16 === 0 && nv >= -64 && nv <= 64) {
+                result.noiseReduction = formatToneValue(nv / 16);
+            } else if (nv % 32 === 0 && nv >= -128 && nv <= 128) {
+                result.noiseReduction = formatToneValue(nv / 32);
+            }
+            console.log('[EXIF] NR: raw=' + nv + ' -> ' + result.noiseReduction);
         }
 
         // Dynamic Range (0x1400)
         if (fujiTags[0x1400] !== undefined) {
             const dv = fujiTags[0x1400];
-            const drMap = { 0: 'DR-Auto', 1: 'DR100', 2: 'DR200', 3: 'DR400' };
-            result.dynamicRange = drMap[dv] || 'DR' + dv;
-            console.log('[EXIF] Dynamic Range: raw=' + dv + ' mapped=' + result.dynamicRange);
+            const drMap = { 0: 'DR-Auto', 1: 'DR100', 2: 'DR200', 3: 'DR400',
+                            100: 'DR100', 200: 'DR200', 400: 'DR400' };
+            result.dynamicRange = drMap[dv] || '';
+            console.log('[EXIF] DR: raw=' + dv + ' -> ' + result.dynamicRange);
         }
 
-        // Grain Effect — tag 0x1047 (mode) + 0x1048 (size)
-        // Also try 0x104C (GrainEffectRoughness on newer cameras: 0=Off, 32=Weak, 64=Strong)
+        // Grain Effect — 0x1047 (mode) + 0x1048 (size on older), or 0x104C (roughness on newer)
         if (fujiTags[0x1047] !== undefined) {
             const gm = fujiTags[0x1047];
             const modeMap = { 0: 'Off', 1: 'Weak', 2: 'Strong', 32: 'Weak', 64: 'Strong' };
@@ -9704,51 +9727,49 @@ function parseExifBlock(view, tiffStart, maxLen) {
             if (mode === 'Off') {
                 result.grainEffect = 'Off';
             } else if (mode && fujiTags[0x1048] !== undefined) {
+                const gs = fujiTags[0x1048];
                 const sizeMap = { 0: 'Small', 1: 'Large', 2: 'Small', 3: 'Large' };
-                result.grainEffect = mode + ', ' + (sizeMap[fujiTags[0x1048]] || 'Small');
+                result.grainEffect = mode + ', ' + (sizeMap[gs] || 'Small');
             } else if (mode) {
                 result.grainEffect = mode;
             }
-            console.log('[EXIF] Grain: mode=' + gm + ' size=' + fujiTags[0x1048] + ' result=' + result.grainEffect);
-        } else if (fujiTags[0x104C] !== undefined) {
-            const gr = fujiTags[0x104C];
-            const grMap = { 0: 'Off', 32: 'Weak', 64: 'Strong' };
-            result.grainEffect = grMap[gr] || '';
+            console.log('[EXIF] Grain: raw=' + gm + '/' + fujiTags[0x1048] + ' -> ' + result.grainEffect);
         }
 
-        // Color Chrome Effect — tag 0x1048 on newer cameras stores CCE when grain is at 0x104C
-        // Also check 0x104E for ColorChromeEffect
-        const cceTags = [0x104E, 0x1048];
-        for (const cceTag of cceTags) {
-            if (fujiTags[cceTag] !== undefined && !result.colorChromeEffect) {
-                const cv = fujiTags[cceTag];
-                // Only use 0x1048 for CCE if grain is stored elsewhere (0x104C exists)
-                if (cceTag === 0x1048 && fujiTags[0x104C] === undefined) continue;
-                const cceMap = { 0: 'Off', 32: 'Weak', 64: 'Strong', 0x20: 'Weak', 0x40: 'Strong' };
-                if (cceMap[cv] !== undefined) {
-                    result.colorChromeEffect = cceMap[cv];
-                    console.log('[EXIF] Color Chrome Effect from tag 0x' + cceTag.toString(16) + ': ' + cv + ' -> ' + result.colorChromeEffect);
+        // Color Chrome Effect — try multiple possible tags
+        [0x104E, 0x1049, 0x104B].forEach(t => {
+            if (fujiTags[t] !== undefined && !result.colorChromeEffect) {
+                const cv = fujiTags[t];
+                const m = { 0: 'Off', 32: 'Weak', 64: 'Strong', 0x20: 'Weak', 0x40: 'Strong',
+                            1: 'Weak', 2: 'Strong' };
+                if (m[cv] !== undefined) {
+                    result.colorChromeEffect = m[cv];
+                    console.log('[EXIF] CCE from 0x' + t.toString(16) + ': ' + cv + ' -> ' + result.colorChromeEffect);
                 }
             }
-        }
+        });
 
-        // Color Chrome FX Blue — tag 0x104F
-        const ccbTags = [0x104F, 0x1403];
-        for (const ccbTag of ccbTags) {
-            if (fujiTags[ccbTag] !== undefined && !result.colorChromeFxBlue) {
-                const cv = fujiTags[ccbTag];
-                const ccbMap = { 0: 'Off', 32: 'Weak', 64: 'Strong', 0x20: 'Weak', 0x40: 'Strong' };
-                if (ccbMap[cv] !== undefined) {
-                    result.colorChromeFxBlue = ccbMap[cv];
-                    console.log('[EXIF] Color Chrome FX Blue from tag 0x' + ccbTag.toString(16) + ': ' + cv + ' -> ' + result.colorChromeFxBlue);
+        // Color Chrome FX Blue — try multiple possible tags
+        [0x104F, 0x104D].forEach(t => {
+            if (fujiTags[t] !== undefined && !result.colorChromeFxBlue) {
+                const cv = fujiTags[t];
+                const m = { 0: 'Off', 32: 'Weak', 64: 'Strong', 0x20: 'Weak', 0x40: 'Strong',
+                            1: 'Weak', 2: 'Strong' };
+                if (m[cv] !== undefined) {
+                    result.colorChromeFxBlue = m[cv];
+                    console.log('[EXIF] CCB from 0x' + t.toString(16) + ': ' + cv + ' -> ' + result.colorChromeFxBlue);
                 }
             }
-        }
+        });
 
         // Clarity (0x100F)
         if (fujiTags[0x100F] !== undefined) {
-            const v = toSigned16(fujiTags[0x100F]);
-            result.clarity = v > 0 ? '+' + v : '' + v;
+            const cv = getSigned(0x100F);
+            if (cv >= -5 && cv <= 5) {
+                result.clarity = formatToneValue(cv);
+            } else if (cv % 16 === 0 && cv >= -64 && cv <= 64) {
+                result.clarity = formatToneValue(cv / 16);
+            }
         }
 
     } catch (e) {
