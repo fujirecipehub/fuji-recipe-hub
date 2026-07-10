@@ -9682,13 +9682,16 @@ function parseExifBlock(view, tiffStart, maxLen) {
         result.highlightTone = decodeTone(0x1041);
         result.shadowTone = decodeTone(0x1040);
 
-        // Color / Saturation (0x1003) — only for non-monochrome
-        if (fujiTags[0x1003] !== undefined && fujiTags[0x1003] < 0x300) {
+        // Color / Saturation (0x1003) — skip if monochrome
+        const rawSat1003 = fujiTags[0x1003];
+        const isMonochrome = rawSat1003 !== undefined &&
+            ((rawSat1003 >= 0x300 && rawSat1003 <= 0x303) || (rawSat1003 >= 0x500 && rawSat1003 <= 0x503));
+        if (rawSat1003 !== undefined && !isMonochrome) {
             const rawSat = getSigned(0x1003);
             if (rawSat !== undefined) {
                 if (rawSat >= -4 && rawSat <= 4) {
                     result.color = formatToneValue(rawSat);
-                } else if (rawSat % 0x80 === 0) {
+                } else if (rawSat % 0x80 === 0 && rawSat / 0x80 >= -4 && rawSat / 0x80 <= 4) {
                     result.color = formatToneValue(rawSat / 0x80);
                 } else if (rawSat % 32 === 0 && rawSat >= -128 && rawSat <= 128) {
                     result.color = formatToneValue(rawSat / 32);
