@@ -9638,9 +9638,30 @@ function parseExifBlock(view, tiffStart, maxLen) {
         }
 
         // WB Shift Red/Blue (tags 0x100A, 0x100B)
-        if (fujiTags[0x100A] !== undefined || fujiTags[0x100B] !== undefined) {
-            const red = getSigned(0x100A) || 0;
-            const blue = getSigned(0x100B) || 0;
+        // These tags have variable encoding across camera models
+        // Only use values in the valid camera range (-9 to +9)
+        if (fujiTags[0x100A] !== undefined) {
+            const rawR = getSigned(0x100A);
+            const rawB = fujiTags[0x100B] !== undefined ? getSigned(0x100B) : 0;
+            console.log('[EXIF] WB shift raw: R=' + rawR + ' B=' + rawB);
+
+            let red = 0, blue = 0;
+            if (rawR >= -9 && rawR <= 9) {
+                red = rawR;
+                blue = (rawB >= -9 && rawB <= 9) ? rawB : 0;
+            } else {
+                // Try common divisors for different camera models
+                const divisors = [20, 48, 100, 64, 32];
+                for (const d of divisors) {
+                    const tr = Math.round(rawR / d);
+                    const tb = Math.round(rawB / d);
+                    if (tr >= -9 && tr <= 9 && tb >= -9 && tb <= 9) {
+                        red = tr; blue = tb;
+                        console.log('[EXIF] WB shift decoded with divisor ' + d + ': R=' + red + ' B=' + blue);
+                        break;
+                    }
+                }
+            }
             if (red !== 0 || blue !== 0) {
                 const parts = [];
                 if (red !== 0) parts.push((red > 0 ? '+' : '') + red + ' Red');
@@ -9693,22 +9714,30 @@ function parseExifBlock(view, tiffStart, maxLen) {
             console.log('[EXIF] Sharpness: raw=' + sv + ' -> ' + result.sharpness);
         }
 
-        // Noise Reduction (0x100E)
-        if (fujiTags[0x100E] !== undefined) {
-            const nv = getSigned(0x100E);
-            const nrMap = { 0x40: '-4', 0x44: '-3', 0x48: '-2', 0x4C: '-1', 0x50: '0',
-                            0x54: '+1', 0x58: '+2', 0x5C: '+3', 0x60: '+4' };
-            if (nrMap[fujiTags[0x100E]] !== undefined) {
-                result.noiseReduction = nrMap[fujiTags[0x100E]];
-            } else if (nv >= -4 && nv <= 4) {
-                result.noiseReduction = formatToneValue(nv);
-            } else if (nv % 16 === 0 && nv >= -64 && nv <= 64) {
-                result.noiseReduction = formatToneValue(nv / 16);
-            } else if (nv % 32 === 0 && nv >= -128 && nv <= 128) {
-                result.noiseReduction = formatToneValue(nv / 32);
-            }
-            console.log('[EXIF] NR: raw=' + nv + ' -> ' + result.noiseReduction);
+        // Noise Reduction — try 0x100E (newer cameras) then 0x100B (older cameras)
+        function decodeNR(tagVal) {
+            const nrEncoded = { 0x40: '-4', 0x44: '-3', 0x48: '-2', 0x4C: '-1', 0x50: '0',
+                                0x54: '+1', 0x58: '+2', 0x5C: '+3', 0x60: '+4' };
+            if (nrEncoded[tagVal] !== undefined) return nrEncoded[tagVal];
+            const sv = tagVal > 32767 ? tagVal - 65536 : tagVal;
+            if (sv >= -4 && sv <= 4) return formatToneValue(sv);
+            if (sv % 16 === 0 && sv >= -64 && sv <= 64) return formatToneValue(sv / 16);
+            if (sv % 32 === 0 && sv >= -128 && sv <= 128) return formatToneValue(sv / 32);
+            // Older cameras: 0x0000=Normal, 0x0100=Low, 0x0200=High etc.
+            const nrOldMap = { 0: '0', 0x100: '-2', 0x200: '+2', 0x300: '-4', 0x400: '+4',
+                               0x180: '-1', 0x280: '+1', 0x380: '-3', 0x480: '+3' };
+            if (nrOldMap[tagVal] !== undefined) return nrOldMap[tagVal];
+            return null;
         }
+        [0x100E, 0x100B].forEach(nrTag => {
+            if (fujiTags[nrTag] !== undefined && !result.noiseReduction) {
+                const decoded = decodeNR(fujiTags[nrTag]);
+                if (decoded !== null) {
+                    result.noiseReduction = decoded;
+                    console.log('[EXIF] NR from 0x' + nrTag.toString(16) + ': raw=' + fujiTags[nrTag] + ' -> ' + decoded);
+                }
+            }
+        });
 
         // Dynamic Range (0x1400)
         if (fujiTags[0x1400] !== undefined) {
